@@ -16,40 +16,19 @@ use cosmic::{
 use crate::dbus::{self, Device, Event};
 use crate::icons::Icons;
 
-pub const APP_ID: &str = "com.github.MythicHH.cosmic-ext-applet-budslink";
+const APP_ID: &str = "com.github.MythicHH.cosmic-ext-applet-budslink";
 const PANEL_ICON: &str = "audio-headphones-symbolic";
 
-/// BudsLink toggle/radio positions are 1-based in `State` (0 = nothing reported yet), and
-/// `UiAction` takes the same numbering. If the buttons come out off by one on some device,
-/// change this to 0.
-const BUTTON_INDEX_BASE: i32 = 1;
-
-// --- Sizes (previous look; tweak here) ---
+// Sizes
 const HEADER_ICON: u16 = 24;
 const BATTERY_ICON: u16 = 28;
-/// Font size of mode titles like "Noise Control". None = libcosmic's caption size.
-const TITLE_FONT_SIZE: Option<f32> = None;
-
+const PANEL_ICON_SIZE: f32 = 16.0;
+/// Height of the segmented controls, and of the tooltip overlay laid over them.
+const CONTROL_HEIGHT: f32 = 32.0;
 /// Space between a tooltip bubble and the control it points at.
 const TOOLTIP_GAP: u16 = 8;
-
-/// Popup width. libcosmic's popup_container and get_popup_settings both pin popups to 360.
+/// libcosmic pins popups to this width.
 const POPUP_WIDTH: f32 = 360.0;
-
-/// Panel icon size in px. None = libcosmic's suggested size for full-colour icons, which is
-/// larger than the symbolic size and matches BudsLink's glyphs (they have padding built in).
-const PANEL_ICON_SIZE: Option<u16> = Some(16);
-
-/// Use libcosmic's own divider lines between segmented-control items.
-///
-/// libcosmic's horizontal control splits the width evenly without subtracting the 1 px
-/// dividers it then draws, so with them on the last item runs (items - 1) px past the
-/// control's edge. By default they are off and the applet draws identical dividers itself in
-/// the overlay on top of the control, which keeps the geometry exact.
-const STOCK_DIVIDERS: bool = true;
-
-/// Height of the segmented controls (and of the tooltip overlay on top of them).
-const CONTROL_HEIGHT: f32 = 32.0;
 
 type Col<'a> = widget::Column<'a, Message, cosmic::Theme>;
 
@@ -99,7 +78,7 @@ struct Item {
 struct Choice {
     path: String,
     action: String,
-    value: i32,
+    pos: i32,
     label: String,
 }
 
@@ -205,7 +184,7 @@ impl cosmic::Application for BudsLink {
                 };
                 // Instant feedback; the real state follows over D-Bus.
                 selector.model.activate(entity);
-                return send(choice.path, vec![(choice.action, choice.value)]);
+                return send(choice.path, vec![(choice.action, choice.pos)]);
             }
             Message::SliderMoved { path, boxn, value } => {
                 let first = self.drag.is_none();
@@ -239,20 +218,17 @@ impl cosmic::Application for BudsLink {
             .and_then(|name| self.icons.get(&name));
         let button = match handle {
             Some(h) => {
-                // icon_button_from_handle would use the small *symbolic* size. Draw the icon
-                // larger ourselves, recoloured to the panel foreground like a symbolic icon,
-                // inside libcosmic's standard applet button.
-                let size = f32::from(
-                    PANEL_ICON_SIZE.unwrap_or_else(|| self.core.applet.suggested_size(false).0),
-                );
+                // Draw the icon ourselves (recoloured to the panel foreground like a symbolic
+                // icon) inside libcosmic's standard applet button.
+                let size = Length::Fixed(PANEL_ICON_SIZE);
                 let glyph = icon::icon(h)
                     .class(theme::Svg::Custom(Rc::new(|theme: &cosmic::Theme| {
                         cosmic::iced::widget::svg::Style {
                             color: Some(theme.cosmic().on_bg_color().into()),
                         }
                     })))
-                    .width(Length::Fixed(size))
-                    .height(Length::Fixed(size));
+                    .width(size)
+                    .height(size);
                 self.core.applet.button_from_element(glyph, true)
             }
             None => self.core.applet.icon_button(PANEL_ICON),
@@ -344,7 +320,7 @@ impl BudsLink {
             let choice = Choice {
                 path: d.path.clone(),
                 action: action.to_owned(),
-                value: item.pos - 1 + BUTTON_INDEX_BASE,
+                pos: item.pos,
                 label: item.label.clone(),
             };
             let is_active = item.pos == active;
@@ -575,9 +551,8 @@ impl BudsLink {
         col
     }
 
-    /// Segmented control for one mode group. Icon-only options get hover tooltips (a
-    /// transparent row of tooltip areas laid over the control), and the selected option's
-    /// name is shown next to the title.
+    /// Segmented control for one mode group. For icon-only options the selected option's name
+    /// is shown next to the title and every option gets a hover tooltip.
     fn selector_view<'a>(
         &'a self,
         d: &'a Device,
@@ -599,7 +574,6 @@ impl BudsLink {
                 entity,
             })
             .button_height(CONTROL_HEIGHT as u16)
-            .dividers(STOCK_DIVIDERS)
             .width(Length::Fill)
             .into();
 
@@ -609,57 +583,43 @@ impl BudsLink {
             .clip(true)
             .into();
 
-        // Overlay on top of the control: one cell per item, exactly as wide and tall as the
-        // item underneath. It draws the dividers (the control's own are off, see
-        // STOCK_DIVIDERS) and, for icon-only options, shows the option's name as a tooltip.
-        let last = selector.labels.len().saturating_sub(1);
-        let cells: Vec<Element<'a, Message>> = selector
-            .labels
-            .iter()
-            .enumerate()
-            .map(|(i, label)| {
-                let mut cell = widget::Row::new()
-                    .width(Length::Fill)
-                    .height(Length::Fixed(CONTROL_HEIGHT))
-                    .push(widget::container(widget::Row::new()).width(Length::Fill));
-                if i < last && !STOCK_DIVIDERS {
-                    cell = cell.push(divider::vertical::default());
-                }
-                if selector.has_icons {
+        // Icon-only options get their name as a tooltip: a transparent row of cells, one per
+        // item and exactly as wide and tall as the item underneath, laid over the control.
+        let control: Element<'a, Message> = if selector.has_icons {
+            let cells: Vec<Element<'a, Message>> = selector
+                .labels
+                .iter()
+                .map(|label| {
                     widget::tooltip(
-                        cell,
+                        widget::container(widget::Row::new())
+                            .width(Length::Fill)
+                            .height(Length::Fixed(CONTROL_HEIGHT)),
                         text::body(label.clone()),
                         widget::tooltip::Position::Top,
                     )
                     .gap(TOOLTIP_GAP)
                     .into()
-                } else {
-                    cell.into()
-                }
-            })
-            .collect();
-        let overlay = widget::Row::with_children(cells)
-            .width(Length::Fill)
-            .height(Length::Fixed(CONTROL_HEIGHT));
-        let control: Element<'a, Message> = cosmic::iced::widget::stack(vec![control, overlay.into()])
-            .width(Length::Fill)
-            .height(Length::Fixed(CONTROL_HEIGHT))
-            .into();
+                })
+                .collect();
+            let overlay = widget::Row::with_children(cells)
+                .width(Length::Fill)
+                .height(Length::Fixed(CONTROL_HEIGHT));
+            cosmic::iced::widget::stack(vec![control, overlay.into()])
+                .width(Length::Fill)
+                .height(Length::Fixed(CONTROL_HEIGHT))
+                .into()
+        } else {
+            control
+        };
 
         let mut block = widget::Column::new().width(Length::Fill).spacing(space_xxs);
         if title.is_some() || selector.has_icons {
             let mut head = widget::Row::new()
                 .width(Length::Fill)
                 .align_y(Alignment::Center);
-            let mut title_text = text::caption(title.unwrap_or_default());
-            let mut active_text = text::caption(active_label);
-            if let Some(size) = TITLE_FONT_SIZE {
-                title_text = title_text.size(size);
-                active_text = active_text.size(size);
-            }
-            head = head.push(title_text.width(Length::Fill));
+            head = head.push(text::caption(title.unwrap_or_default()).width(Length::Fill));
             if selector.has_icons {
-                head = head.push(active_text);
+                head = head.push(text::caption(active_label));
             }
             block = block.push(head);
         }

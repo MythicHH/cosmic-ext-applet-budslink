@@ -1,10 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
-//! Loads BudsLink's own SVG icons (the `bbm-*-symbolic.svg` set) so the applet shows
-//! exactly the same icons as the BudsLink app.
-//!
-//! Config values from BudsLink are bare names, so each one is tried as-is and with the
-//! `bbm-…-symbolic` decoration. Both the Flatpak and native installs are searched.
+//! Loads BudsLink's own SVG icons (the `bbm-*-symbolic.svg` set) so the applet shows exactly
+//! what the BudsLink app shows. Config values are bare names, so each one is tried as-is and
+//! with the `bbm-…-symbolic` decoration. The Flatpak and native installs are searched.
 
 use std::{
     collections::HashMap,
@@ -15,7 +13,6 @@ use std::{
 use cosmic::widget::icon;
 
 const APP_ID: &str = "io.github.maniacx.BudsLink";
-const ACTIONS: &str = "icons/hicolor/scalable/actions";
 
 pub struct Icons {
     dirs: Vec<PathBuf>,
@@ -51,10 +48,10 @@ impl Icons {
             format!("{base}-symbolic"),
         ];
         for dir in &self.dirs {
-            for cand in &candidates {
-                if let Ok(bytes) = fs::read(dir.join(format!("{cand}.svg"))) {
+            for candidate in &candidates {
+                if let Ok(bytes) = fs::read(dir.join(format!("{candidate}.svg"))) {
                     let mut handle = icon::from_svg_bytes(bytes);
-                    handle.symbolic = true; // follow the panel/theme foreground colour
+                    handle.symbolic = true; // follow the theme's foreground colour
                     return Some(handle);
                 }
             }
@@ -63,36 +60,27 @@ impl Icons {
     }
 }
 
+/// Every `hicolor/scalable/actions` directory inside a BudsLink install.
 fn find_icon_dirs() -> Vec<PathBuf> {
     let data_home = std::env::var_os("XDG_DATA_HOME")
         .map(PathBuf::from)
         .or_else(|| std::env::var_os("HOME").map(|h| Path::new(&h).join(".local/share")));
 
-    let mut out = Vec::new();
-
-    // Flatpak (system and per-user installs)
-    let mut roots = vec![PathBuf::from("/var/lib/flatpak")];
-    if let Some(data) = &data_home {
-        roots.push(data.join("flatpak"));
-    }
-    for root in roots {
-        let files = root.join("app").join(APP_ID).join("current/active/files");
-        walk(&files, 9, &mut out);
-    }
-
-    // Native installs
-    let mut native = vec![
-        PathBuf::from("/usr/share").join(APP_ID).join(ACTIONS),
-        PathBuf::from("/usr/local/share").join(APP_ID).join(ACTIONS),
-        PathBuf::from("/usr/share").join(ACTIONS),
+    let flatpak = |root: PathBuf| root.join("app").join(APP_ID).join("current/active/files");
+    let mut roots = vec![
+        flatpak(PathBuf::from("/var/lib/flatpak")),
+        PathBuf::from("/usr/share").join(APP_ID),
+        PathBuf::from("/usr/local/share").join(APP_ID),
     ];
-    if let Some(data) = &data_home {
-        native.push(data.join(APP_ID).join(ACTIONS));
-        native.push(data.join(ACTIONS));
+    if let Some(data) = data_home {
+        roots.push(flatpak(data.join("flatpak")));
     }
-    out.extend(native.into_iter().filter(|p| p.is_dir()));
 
-    out
+    let mut dirs = Vec::new();
+    for root in roots {
+        walk(&root, 9, &mut dirs);
+    }
+    dirs
 }
 
 fn walk(dir: &Path, depth: u8, out: &mut Vec<PathBuf>) {
@@ -102,11 +90,7 @@ fn walk(dir: &Path, depth: u8, out: &mut Vec<PathBuf>) {
     let Ok(entries) = fs::read_dir(dir) else {
         return;
     };
-    for entry in entries.flatten() {
-        let path = entry.path();
-        if !path.is_dir() {
-            continue;
-        }
+    for path in entries.flatten().map(|e| e.path()).filter(|p| p.is_dir()) {
         if path.ends_with("hicolor/scalable/actions") {
             out.push(path);
         } else if !matches!(

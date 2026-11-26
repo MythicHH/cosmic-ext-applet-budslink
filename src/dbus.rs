@@ -2,17 +2,12 @@
 
 //! D-Bus client for the BudsLink service (`io.github.maniacx.BudsLink`).
 //!
-//! BudsLink exposes a `DeviceManager` at `/io/github/maniacx/BudsLink` and one `Device`
-//! object per connected device. `Config` (layout / capabilities) and `State` (live values)
-//! are JSON strings, and actions are sent with `UiAction(s, i)`. Everything the applet
-//! draws comes from those two JSON documents, so it is brand-agnostic.
+//! BudsLink exposes one `Device` object per connected device. Its `Config` (layout and
+//! capabilities) and `State` (live values) properties are JSON strings, and actions are sent
+//! with `UiAction(name, value)`. The applet draws whatever those two documents describe, so it
+//! has no per-brand code.
 
-use std::{
-    num::NonZeroUsize,
-    process::{Command, Stdio},
-    sync::Mutex,
-    time::{Duration, Instant},
-};
+use std::{num::NonZeroUsize, time::Duration};
 
 use cosmic::iced::{
     futures::{channel::mpsc::Sender, FutureExt, SinkExt, StreamExt},
@@ -22,14 +17,9 @@ use serde_json::Value;
 use zbus::{message::Type, proxy, Connection, MatchRule, MessageStream, OwnedObjectPath};
 
 const BUS_NAME: &str = "io.github.maniacx.BudsLink";
-const FLATPAK_ID: &str = "io.github.maniacx.BudsLink";
 const CLIENT_ID: &str = "cosmic-ext-applet-budslink";
-/// BudsLink expects a `HoldService` refresh at least every 120 s.
+/// BudsLink wants a `HoldService` refresh at least every 120 s.
 const HEARTBEAT: Duration = Duration::from_secs(100);
-/// Do not try to launch BudsLink more often than this.
-const LAUNCH_COOLDOWN: Duration = Duration::from_secs(60);
-
-static LAST_LAUNCH: Mutex<Option<Instant>> = Mutex::new(None);
 
 #[proxy(
     interface = "io.github.maniacx.BudsLink.DeviceManager",
@@ -57,8 +47,8 @@ trait Device {
     fn state(&self) -> zbus::Result<String>;
 }
 
-/// Snapshot of one device. `config` = capabilities/layout, `state` = live values.
-#[derive(Debug, Clone, PartialEq)]
+/// Snapshot of one device.
+#[derive(Debug, Clone)]
 pub struct Device {
     pub path: String,
     pub alias: String,
@@ -67,7 +57,7 @@ pub struct Device {
 }
 
 impl Device {
-    /// Non-empty string from Config (BudsLink uses null / "" for "disabled").
+    /// Non-empty string from Config (BudsLink uses null or "" for "disabled").
     pub fn cfg_str(&self, key: &str) -> Option<String> {
         self.config
             .get(key)
@@ -77,23 +67,16 @@ impl Device {
     }
 
     pub fn cfg_bool(&self, key: &str) -> bool {
-        self.config
-            .get(key)
-            .and_then(Value::as_bool)
-            .unwrap_or(false)
+        self.config.get(key).and_then(Value::as_bool).unwrap_or(false)
     }
 
     pub fn cfg_list(&self, key: &str) -> Vec<String> {
-        self.config
-            .get(key)
-            .and_then(Value::as_array)
-            .map(|a| {
-                a.iter()
-                    .filter_map(Value::as_str)
-                    .map(str::to_owned)
-                    .collect()
-            })
-            .unwrap_or_default()
+        let list = self.config.get(key).and_then(Value::as_array);
+        list.into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+            .map(str::to_owned)
+            .collect()
     }
 
     pub fn state_i64(&self, key: &str) -> i64 {
@@ -101,10 +84,7 @@ impl Device {
     }
 
     pub fn state_bool(&self, key: &str) -> bool {
-        self.state
-            .get(key)
-            .and_then(Value::as_bool)
-            .unwrap_or(false)
+        self.state.get(key).and_then(Value::as_bool).unwrap_or(false)
     }
 
     pub fn state_str(&self, key: &str) -> String {
@@ -119,8 +99,13 @@ impl Device {
 #[derive(Debug, Clone)]
 pub enum Event {
     Devices(Vec<Device>),
-    /// Service unreachable; the applet shows its empty state.
+    /// BudsLink is unreachable.
     Offline,
+}
+
+/// `BUDSLINK_APPLET_DEBUG=1` prints the raw device documents and every action sent.
+fn debug() -> bool {
+    std::env::var_os("BUDSLINK_APPLET_DEBUG").is_some()
 }
 
 pub fn subscription() -> Subscription<Event> {
@@ -128,7 +113,7 @@ pub fn subscription() -> Subscription<Event> {
         stream::channel(16, |mut tx| async move {
             loop {
                 if let Err(err) = session(&mut tx).await {
-                    eprintln!("cosmic-ext-applet-budslink: {err}");
+                    eprintln!("{CLIENT_ID}: {err}");
                 }
                 let _ = tx.send(Event::Offline).await;
                 tokio::time::sleep(Duration::from_secs(5)).await;
@@ -141,19 +126,19 @@ async fn session(tx: &mut Sender<Event>) -> zbus::Result<()> {
     let conn = Connection::session().await?;
     let mgr = ManagerProxy::new(&conn).await?;
 
-    hold(&mgr).await?;
+    // Also starts BudsLink through D-Bus activation if it is not running yet.
+    mgr.hold_service(CLIENT_ID).await?;
 
     let rule = MatchRule::builder()
         .msg_type(Type::Signal)
         .sender(BUS_NAME)
         .build()?;
-    let mut signals =
-        MessageStream::for_match_rule(rule, &conn, NonZeroUsize::new(64)).await?;
+    let mut signals = MessageStream::for_match_rule(rule, &conn, NonZeroUsize::new(64)).await?;
 
     push(tx, &conn, &mgr).await?;
 
     let mut heartbeat = tokio::time::interval(HEARTBEAT);
-    heartbeat.tick().await; // first tick is immediate
+    heartbeat.tick().await; // the first tick is immediate
 
     loop {
         tokio::select! {
@@ -174,46 +159,11 @@ async fn session(tx: &mut Sender<Event>) -> zbus::Result<()> {
     }
 }
 
-/// `HoldService` doubles as the "start BudsLink" call (D-Bus activation). If activation is
-/// not available, launch BudsLink as a background service ourselves (rate limited).
-async fn hold(mgr: &ManagerProxy<'_>) -> zbus::Result<()> {
-    if mgr.hold_service(CLIENT_ID).await.is_ok() {
-        return Ok(());
-    }
-    launch_service();
-    tokio::time::sleep(Duration::from_secs(3)).await;
-    mgr.hold_service(CLIENT_ID).await
-}
-
-fn launch_service() {
-    {
-        let mut last = LAST_LAUNCH.lock().unwrap_or_else(|e| e.into_inner());
-        if last.is_some_and(|t| t.elapsed() < LAUNCH_COOLDOWN) {
-            return;
-        }
-        *last = Some(Instant::now());
-    }
-    let spawn = |program: &str, args: &[&str]| {
-        Command::new(program)
-            .args(args)
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .spawn()
-            .is_ok()
-    };
-    // Flatpak first, then a natively installed build.
-    if !spawn("flatpak", &["run", FLATPAK_ID, "--gapplication-service"]) {
-        spawn("budslink", &["--gapplication-service"]);
-    }
-}
-
 async fn push(
     tx: &mut Sender<Event>,
     conn: &Connection,
     mgr: &ManagerProxy<'_>,
 ) -> zbus::Result<()> {
-    let debug = std::env::var_os("BUDSLINK_APPLET_DEBUG").is_some();
     let mut paths = mgr.list_devices().await?;
     paths.sort_by(|a, b| a.as_str().cmp(b.as_str()));
 
@@ -222,7 +172,7 @@ async fn push(
         // A device can vanish between ListDevices and the reads: skip it, don't reset.
         match read_device(conn, &path).await {
             Ok(device) => {
-                if debug {
+                if debug() {
                     eprintln!(
                         "[budslink-applet] {}\n  config: {}\n  state:  {}",
                         device.path, device.config, device.state
@@ -230,7 +180,7 @@ async fn push(
                 }
                 devices.push(device);
             }
-            Err(err) => eprintln!("cosmic-ext-applet-budslink: skipping {path}: {err}"),
+            Err(err) => eprintln!("{CLIENT_ID}: skipping {path}: {err}"),
         }
     }
     let _ = tx.send(Event::Devices(devices)).await;
@@ -239,12 +189,11 @@ async fn push(
 
 async fn read_device(conn: &Connection, path: &OwnedObjectPath) -> zbus::Result<Device> {
     let proxy = DeviceProxy::builder(conn).path(path).build().await?;
-    let (alias, config, state) = (proxy.alias().await?, proxy.config().await?, proxy.state().await?);
     Ok(Device {
         path: path.to_string(),
-        alias,
-        config: serde_json::from_str(&config).unwrap_or(Value::Null),
-        state: serde_json::from_str(&state).unwrap_or(Value::Null),
+        alias: proxy.alias().await?,
+        config: serde_json::from_str(&proxy.config().await?).unwrap_or(Value::Null),
+        state: serde_json::from_str(&proxy.state().await?).unwrap_or(Value::Null),
     })
 }
 
@@ -257,8 +206,11 @@ pub async fn send_actions(path: String, actions: Vec<(String, i32)>) {
         return;
     };
     for (name, value) in actions {
+        if debug() {
+            eprintln!("[budslink-applet] UiAction {name} = {value}");
+        }
         if let Err(err) = proxy.ui_action(&name, value).await {
-            eprintln!("cosmic-ext-applet-budslink: UiAction {name}={value} failed: {err}");
+            eprintln!("{CLIENT_ID}: UiAction {name}={value} failed: {err}");
         }
     }
 }
