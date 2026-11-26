@@ -1,5 +1,5 @@
 [package]
-name = "cosmic-applet-budslink"
+name = "cosmic-ext-applet-budslink"
 version = "0.1.0"
 edition = "2021"
 description = "COSMIC panel applet for BudsLink: battery and noise control for Bluetooth earbuds"

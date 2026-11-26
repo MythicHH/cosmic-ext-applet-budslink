@@ -16,7 +16,7 @@ use cosmic::{
 use crate::dbus::{self, Device, Event};
 use crate::icons::Icons;
 
-pub const APP_ID: &str = "com.github.cosmic-ext-applet-budslink";
+pub const APP_ID: &str = "com.github.MythicHH.cosmic-ext-applet-budslink";
 const PANEL_ICON: &str = "audio-headphones-symbolic";
 
 /// BudsLink toggle/radio positions are 1-based in `State` (0 = nothing reported yet), and

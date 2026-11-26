@@ -904,16 +904,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "cosmic-applet-budslink"
-version = "0.1.0"
-dependencies = [
- "libcosmic",
- "serde_json",
- "tokio",
- "zbus 6.2.1",
-]
-
-[[package]]
 name = "cosmic-client-toolkit"
 version = "0.2.0"
 source = "git+https://github.com/pop-os/cosmic-protocols#815b2c5df84a4a82eb8fb505343f8ebde6aefc38"
@@ -954,6 +944,16 @@ source = "git+https://github.com/pop-os/libcosmic#be7937d5c2495d002311709d0e68c3
 dependencies = [
  "quote",
  "syn 3.0.9",
+]
+
+[[package]]
+name = "cosmic-ext-applet-budslink"
+version = "0.1.0"
+dependencies = [
+ "libcosmic",
+ "serde_json",
+ "tokio",
+ "zbus 6.2.1",
 ]
 
 [[package]]

@@ -1,53 +1,33 @@
-name := 'cosmic-applet-budslink'
-appid := 'io.github.cosmic_applet_budslink'
+name := 'cosmic-ext-applet-budslink'
+appid := 'com.github.MythicHH.cosmic-ext-applet-budslink'
+user-bin := home_directory() / '.local/bin' / name
+user-desktop := home_directory() / '.local/share/applications' / appid + '.desktop'
 
-# Packaging-style install (use `just install-user` for a plain per-user install)
-rootdir := ''
-prefix := '/usr'
-base-dir := absolute_path(clean(rootdir / prefix))
-bin-dst := base-dir / 'bin' / name
-desktop-dst := base-dir / 'share' / 'applications' / appid + '.desktop'
+default: build
 
-user-bin := home_directory() / '.local' / 'bin' / name
-user-desktop := home_directory() / '.local' / 'share' / 'applications' / appid + '.desktop'
+build:
+    cargo build --release
 
-default: build-release
+# Smaller, fully optimised binary for releases (slow to build)
+dist:
+    cargo build --profile dist
 
-build-debug *args:
-    cargo build {{args}}
+# Install for packaging or system-wide: `just install` or `just install /usr/local`
+install prefix='/usr': build
+    install -Dm0755 target/release/{{name}} {{prefix}}/bin/{{name}}
+    install -Dm0644 data/{{appid}}.desktop {{prefix}}/share/applications/{{appid}}.desktop
 
-build-release *args: (build-debug '--release' args)
+uninstall prefix='/usr':
+    rm -f {{prefix}}/bin/{{name}} {{prefix}}/share/applications/{{appid}}.desktop
 
-# Fully optimised (fat LTO) build for releases; much slower
-build-dist *args:
-    cargo build --profile dist {{args}}
-
-check *args:
-    cargo clippy --all-targets {{args}} -- -W clippy::pedantic
-
-run *args:
-    env RUST_BACKTRACE=full cargo run --release {{args}}
-
-# System-wide / packaging install
-install:
-    install -Dm0755 {{ 'target' / 'release' / name }} {{bin-dst}}
-    install -Dm0644 {{ 'data' / appid + '.desktop' }} {{desktop-dst}}
-
-uninstall:
-    rm -f {{bin-dst}} {{desktop-dst}}
-
-# Per-user install into ~/.local (no root needed)
-install-user: build-release
-    install -Dm0755 {{ 'target' / 'release' / name }} {{user-bin}}
-    install -Dm0644 {{ 'data' / appid + '.desktop' }} {{user-desktop}}
+# Install into ~/.local, no root needed
+install-user: build
+    install -Dm0755 target/release/{{name}} {{user-bin}}
+    install -Dm0644 data/{{appid}}.desktop {{user-desktop}}
     sed -i 's|^Exec=.*|Exec={{user-bin}}|' {{user-desktop}}
 
 uninstall-user:
     rm -f {{user-bin}} {{user-desktop}}
-
-# Restart the applet so a new build shows up (COSMIC respawns panel applets)
-restart:
-    pkill -x {{name}} || true
 
 clean:
     cargo clean

@@ -23,7 +23,7 @@ use zbus::{message::Type, proxy, Connection, MatchRule, MessageStream, OwnedObje
 
 const BUS_NAME: &str = "io.github.maniacx.BudsLink";
 const FLATPAK_ID: &str = "io.github.maniacx.BudsLink";
-const CLIENT_ID: &str = "cosmic-applet-budslink";
+const CLIENT_ID: &str = "cosmic-ext-applet-budslink";
 /// BudsLink expects a `HoldService` refresh at least every 120 s.
 const HEARTBEAT: Duration = Duration::from_secs(100);
 /// Do not try to launch BudsLink more often than this.
@@ -128,7 +128,7 @@ pub fn subscription() -> Subscription<Event> {
         stream::channel(16, |mut tx| async move {
             loop {
                 if let Err(err) = session(&mut tx).await {
-                    eprintln!("cosmic-applet-budslink: {err}");
+                    eprintln!("cosmic-ext-applet-budslink: {err}");
                 }
                 let _ = tx.send(Event::Offline).await;
                 tokio::time::sleep(Duration::from_secs(5)).await;
@@ -230,7 +230,7 @@ async fn push(
                 }
                 devices.push(device);
             }
-            Err(err) => eprintln!("cosmic-applet-budslink: skipping {path}: {err}"),
+            Err(err) => eprintln!("cosmic-ext-applet-budslink: skipping {path}: {err}"),
         }
     }
     let _ = tx.send(Event::Devices(devices)).await;
@@ -258,7 +258,7 @@ pub async fn send_actions(path: String, actions: Vec<(String, i32)>) {
     };
     for (name, value) in actions {
         if let Err(err) = proxy.ui_action(&name, value).await {
-            eprintln!("cosmic-applet-budslink: UiAction {name}={value} failed: {err}");
+            eprintln!("cosmic-ext-applet-budslink: UiAction {name}={value} failed: {err}");
         }
     }
 }
