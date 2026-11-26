@@ -1,6 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
-use std::{collections::HashMap, rc::Rc};
+use std::{
+    collections::HashMap,
+    rc::Rc,
+    time::{Duration, Instant},
+};
 
 use cosmic::{
     app::{Core, Task},
@@ -27,6 +31,8 @@ const PANEL_ICON_SIZE: f32 = 16.0;
 const CONTROL_HEIGHT: f32 = 32.0;
 /// Space between a tooltip bubble and the control it points at.
 const TOOLTIP_GAP: u16 = 8;
+/// Live slider updates are sent at most this often while dragging.
+const SLIDER_INTERVAL: Duration = Duration::from_millis(100);
 /// libcosmic pins popups to this width.
 const POPUP_WIDTH: f32 = 360.0;
 
@@ -39,8 +45,15 @@ pub struct BudsLink {
     icons: Icons,
     /// Segmented selectors keyed by "<device path>|<action name>".
     selectors: HashMap<String, Selector>,
-    /// (device path, options box number, value) while a slider is being dragged.
-    drag: Option<(String, u8, i32)>,
+    /// The slider currently being dragged.
+    drag: Option<Drag>,
+}
+
+struct Drag {
+    path: String,
+    boxn: u8,
+    value: i32,
+    last_sent: Instant,
 }
 
 #[derive(Debug, Clone)]
@@ -187,19 +200,42 @@ impl cosmic::Application for BudsLink {
                 return send(choice.path, vec![(choice.action, choice.pos)]);
             }
             Message::SliderMoved { path, boxn, value } => {
-                let first = self.drag.is_none();
-                self.drag = Some((path.clone(), boxn, value));
-                if first {
-                    return send(path, vec![(format!("box{boxn}SliderIsDragging"), 1)]);
+                let dragging = self
+                    .drag
+                    .as_ref()
+                    .is_some_and(|d| d.path == path && d.boxn == boxn);
+                let mut actions = Vec::new();
+                if dragging {
+                    // Send live values, but not on every mouse move.
+                    if let Some(d) = self.drag.as_mut() {
+                        d.value = value;
+                        if d.last_sent.elapsed() >= SLIDER_INTERVAL {
+                            d.last_sent = Instant::now();
+                            actions.push((format!("box{boxn}SliderValue"), value));
+                        }
+                    }
+                } else {
+                    self.drag = Some(Drag {
+                        path: path.clone(),
+                        boxn,
+                        value,
+                        last_sent: Instant::now(),
+                    });
+                    actions.push((format!("box{boxn}SliderIsDragging"), 1));
+                    actions.push((format!("box{boxn}SliderValue"), value));
+                }
+                if !actions.is_empty() {
+                    return send(path, actions);
                 }
             }
             Message::SliderReleased => {
-                if let Some((path, boxn, value)) = self.drag.take() {
+                if let Some(d) = self.drag.take() {
+                    // End the drag first, then commit the final value.
                     return send(
-                        path,
+                        d.path,
                         vec![
-                            (format!("box{boxn}SliderValue"), value),
-                            (format!("box{boxn}SliderIsDragging"), 0),
+                            (format!("box{}SliderIsDragging", d.boxn), 0),
+                            (format!("box{}SliderValue", d.boxn), d.value),
                         ],
                     );
                 }
@@ -472,7 +508,7 @@ impl BudsLink {
                     "slider" => {
                         let stored = d.state_i64(&format!("box{boxn}SliderValue")) as i32;
                         let value = match &self.drag {
-                            Some((p, b, v)) if *p == d.path && *b == boxn => *v,
+                            Some(drag) if drag.path == d.path && drag.boxn == boxn => drag.value,
                             _ => stored,
                         };
                         let path = d.path.clone();
