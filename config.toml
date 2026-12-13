@@ -1,0 +1,6 @@
+# Optional: a faster linker cuts the final link step noticeably.
+# Install `mold` and `clang` (Fedora: sudo dnf install mold clang), then uncomment:
+#
+# [target.x86_64-unknown-linux-gnu]
+# linker = "clang"
+# rustflags = ["-C", "link-arg=-fuse-ld=mold"]

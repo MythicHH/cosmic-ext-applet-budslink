@@ -1,0 +1,14 @@
+[Desktop Entry]
+Name=BudsLink (next)
+Comment=Battery and noise control for Bluetooth earbuds, powered by BudsLink
+Type=Application
+Exec=cosmic-applet-budslink-next
+Terminal=false
+Categories=COSMIC;
+Keywords=COSMIC;Iced;Bluetooth;Earbuds;Headphones;Battery;
+Icon=audio-headphones-symbolic
+StartupNotify=true
+NoDisplay=true
+X-CosmicApplet=true
+X-CosmicHoverPopup=Auto
+X-OverflowPriority=10
