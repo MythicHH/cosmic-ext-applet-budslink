@@ -67,4 +67,4 @@ Icons are BudsLink's own `bbm-*-symbolic.svg` files.
 
 ## License
 
-GPL-3.0-only, see `LICENSE`.
+Apache-2.0, see `LICENSE`.

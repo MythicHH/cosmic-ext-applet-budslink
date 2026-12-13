@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-3.0-only
+// SPDX-License-Identifier: Apache-2.0
 
 //! Loads BudsLink's own SVG icons (the `bbm-*-symbolic.svg` set) so the applet shows exactly
 //! what the BudsLink app shows. Config values are bare names, so each one is tried as-is and
