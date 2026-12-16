@@ -1,11 +1,6 @@
 # cosmic-ext-applet-budslink
 
-A [COSMIC](https://system76.com/cosmic) panel applet for
-[BudsLink](https://github.com/maniacx/BudsLink): battery levels and noise control for Bluetooth
-earbuds and headphones, straight from the panel.
-
-> Not affiliated with BudsLink or its author. This applet is a client for BudsLink's D-Bus
-> interface.
+This is a third-party applet for the COSMIC™ desktop environment which lets you control headphones supported by BudsLink from your panel. It uses the D-Bus interface provided by BudsLink to start and control headphones.
 
 ## Features
 
@@ -42,6 +37,14 @@ Then add **BudsLink** under COSMIC Settings → Desktop → Panel → Applets. R
 Packagers: `just install` (or `just install /usr/local`) installs the binary and desktop file
 under a prefix. `just dist` builds a smaller, fully optimised binary into `target/dist/`.
 
+## Known Issues/Future fixes
+
+The adaptive transparency mode slider is not segmented properly, this will probably be changed in future.
+
+This applet has only been tested on headphones that I own (AirPods Pro 2) so it may be jank on other headphones. Please make an issue in the issues tab with whatever headphones you have and a screenshot of the unintended behaviour.
+
+Please also make an issue if your headphones do work properly so I can create a list of supported devices for others to check.
+
 ## Troubleshooting
 
 Run the applet from a terminal with debug output and include it in bug reports:
@@ -68,3 +71,6 @@ Icons are BudsLink's own `bbm-*-symbolic.svg` files.
 ## License
 
 Apache-2.0, see `LICENSE`.
+
+
+This applet is fully vibe-coded, if it wasn't obvious by the commit author.
