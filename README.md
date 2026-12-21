@@ -63,10 +63,25 @@ find ~/.local/share/flatpak /var/lib/flatpak /usr/share -name 'bbm-*.svg' 2>/dev
 
 ## How it works
 
-BudsLink runs a D-Bus service as `io.github.maniacx.BudsLink`. The applet calls `HoldService`
-every 100 s (which also starts BudsLink if needed), reads each device's `Config`/`State` JSON
-whenever BudsLink signals a change, and sends clicks back with `UiAction(name, value)`.
-Icons are BudsLink's own `bbm-*-symbolic.svg` files.
+BudsLink runs a D-Bus service as `io.github.maniacx.BudsLink`. The applet follows BudsLink's
+documented protocol:
+
+- `HoldService` every 120 s, as BudsLink asks (this also starts BudsLink if it is not running)
+- `ServiceVersion` is checked once per connection
+- each device's `Config` (what it can do) and `State` (current values) JSON is re-read whenever
+  BudsLink signals a change
+- clicks, switches and sliders go back as `UiAction(name, value)`, over one persistent connection
+
+Icons are BudsLink's own `bbm-*-symbolic.svg` files, read from its Flatpak or native install.
+
+## Development
+
+`.github/workflows/ci.yml` builds every push and pull request. `update-deps.yml` runs weekly,
+runs `cargo update` (including libcosmic), builds, and opens a pull request if anything changed.
+For it to open pull requests, enable **Settings → Actions → General → Workflow permissions →
+Allow GitHub Actions to create and approve pull requests**. The workflows use no GitHub Actions
+at all (not even `actions/checkout`; they fetch the commit with plain git), so there is nothing
+to pin or keep updated.
 
 ## License
 
