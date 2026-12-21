@@ -12,16 +12,31 @@ build:
 dist:
     cargo build --profile dist
 
-# Install for packaging or system-wide: `just install` or `just install /usr/local`
-install prefix='/usr': build
+# Install for packaging or system-wide:
+#   `just install`                       (rebuilds first)
+#   `just install /usr/local`            (custom prefix, rebuilds first)
+#   `just install /usr false`            (skip the rebuild, install existing binary)
+install prefix='/usr' rebuild='true':
+    #!/usr/bin/env bash
+    set -euo pipefail
+    if [[ '{{rebuild}}' == 'true' ]]; then
+        cargo build --release
+    fi
     install -Dm0755 target/release/{{name}} {{prefix}}/bin/{{name}}
     install -Dm0644 data/{{appid}}.desktop {{prefix}}/share/applications/{{appid}}.desktop
 
 uninstall prefix='/usr':
     rm -f {{prefix}}/bin/{{name}} {{prefix}}/share/applications/{{appid}}.desktop
 
-# Install into ~/.local, no root needed
-install-user: build
+# Install into ~/.local, no root needed:
+#   `just install-user`        (rebuilds first)
+#   `just install-user true false`  (skip the rebuild, install existing binary)
+install-user rebuild='true':
+    #!/usr/bin/env bash
+    set -euo pipefail
+    if [[ '{{rebuild}}' == 'true' ]]; then
+        cargo build --release
+    fi
     install -Dm0755 target/release/{{name}} {{user-bin}}
     install -Dm0644 data/{{appid}}.desktop {{user-desktop}}
     sed -i 's|^Exec=.*|Exec={{user-bin}}|' {{user-desktop}}

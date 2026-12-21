@@ -36,6 +36,9 @@ const CONTROL_HEIGHT: f32 = 32.0;
 const TOOLTIP_GAP: u16 = 8;
 /// BudsLink's own slider sends its first value at once, then at most one per second.
 const SLIDER_THROTTLE: Duration = Duration::from_secs(1);
+/// How long a slider commit may hide the device's reported value before trusting
+/// the report anyway. Confirmations normally arrive well under a second.
+const SLIDER_COMMIT_TIMEOUT: Duration = Duration::from_secs(10);
 /// libcosmic pins popups to this width.
 const POPUP_WIDTH: f32 = 360.0;
 
@@ -50,6 +53,11 @@ pub struct BudsLink {
     selectors: HashMap<String, Selector>,
     /// The slider currently being dragged.
     drag: Option<Drag>,
+    /// Slider commits still waiting for the device to report them back, keyed by
+    /// (device path, box number). BudsLink only updates a slider's state value
+    /// after the earbuds confirm the new level, so without this the popup renders
+    /// from stale state the moment the user lets go and the slider snaps back.
+    pending: HashMap<(String, u8), Pending>,
     /// Channel to the D-Bus task; `None` while BudsLink is not connected.
     actions: Option<UnboundedSender<UiAction>>,
 }
@@ -61,6 +69,19 @@ struct Drag {
     /// Last value sent to BudsLink, and when.
     sent: Option<i32>,
     last_sent: Option<Instant>,
+}
+
+/// A slider value the user committed, held until the device reports back.
+struct Pending {
+    /// The value the user committed.
+    value: i32,
+    /// The device's reported value when the commit was made. While the report
+    /// still matches this anchor the commit is in flight; once it changes, the
+    /// device has caught up (or settled on a different level itself) and the
+    /// pending value is dropped in favour of the report.
+    anchor: i32,
+    /// When the commit was made; bounds how long `value` may hide the report.
+    since: Instant,
 }
 
 #[derive(Debug, Clone)]
@@ -131,6 +152,7 @@ impl cosmic::Application for BudsLink {
                 icons: Icons::new(),
                 selectors: HashMap::new(),
                 drag: None,
+                pending: HashMap::new(),
                 actions: None,
             },
             Task::none(),
@@ -247,13 +269,30 @@ impl cosmic::Application for BudsLink {
                     }
                     actions.push((format!("box{}SliderIsDragging", d.boxn), 0));
                     self.send(&d.path, actions);
+                    // Keep the user's value on screen until the device reports back;
+                    // the state value is stale until the earbuds confirm the level.
+                    let anchor = self
+                        .devices
+                        .iter()
+                        .find(|dev| dev.path == d.path)
+                        .map_or(0, |dev| {
+                            dev.state_i64(&format!("box{}SliderValue", d.boxn)) as i32
+                        });
+                    self.pending.insert(
+                        (d.path, d.boxn),
+                        Pending {
+                            value: d.value,
+                            anchor,
+                            since: Instant::now(),
+                        },
+                    );
                 }
             }
         }
         Task::none()
     }
 
-    fn view(&self) -> Element<Message> {
+    fn view(&self) -> Element<'_, Message> {
         // Panel icon = the device's own BudsLink icon, if it can be found.
         let handle = self
             .devices
@@ -284,7 +323,7 @@ impl cosmic::Application for BudsLink {
         self.core.applet.autosize_window(button).into()
     }
 
-    fn view_window(&self, _id: Id) -> Element<Message> {
+    fn view_window(&self, _id: Id) -> Element<'_, Message> {
         self.popup_view()
     }
 }
@@ -347,6 +386,18 @@ impl BudsLink {
 
         self.selectors = selectors;
         self.devices = devices;
+        // Drop slider commits once the device reports a new value (or the
+        // timeout expires); while a commit's anchor is still what the device
+        // reports, keep holding the committed value in the popup.
+        self.pending.retain(|(path, boxn), p| {
+            self.devices
+                .iter()
+                .find(|dev| &dev.path == path)
+                .map_or(false, |dev| {
+                    let stored = dev.state_i64(&format!("box{boxn}SliderValue")) as i32;
+                    stored == p.anchor && p.since.elapsed() < SLIDER_COMMIT_TIMEOUT
+                })
+        });
     }
 
     /// Options with a BudsLink icon show only the icon, the rest show their name.
@@ -518,7 +569,13 @@ impl BudsLink {
                         let stored = d.state_i64(&format!("box{boxn}SliderValue")) as i32;
                         let value = match &self.drag {
                             Some(drag) if drag.path == d.path && drag.boxn == boxn => drag.value,
-                            _ => stored,
+                            // Not dragging: keep a just-committed value on screen until
+                            // the device reports back (see `pending`).
+                            None => self
+                                .pending
+                                .get(&(d.path.clone(), boxn))
+                                .map_or(stored, |p| p.value),
+                            Some(_) => stored,
                         };
                         let path = d.path.clone();
                         let mut block = widget::Column::new().spacing(space_xxs);
