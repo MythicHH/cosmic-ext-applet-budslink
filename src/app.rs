@@ -10,14 +10,17 @@ use cosmic::{
     app::{Core, Task},
     applet::{menu_button, padded_control},
     cosmic_theme::Spacing,
-    iced::{window::Id, Alignment, Length, Limits, Subscription},
+    iced::{
+        futures::channel::mpsc::UnboundedSender, window::Id, Alignment, Length, Limits,
+        Subscription,
+    },
     surface::action::{app_popup, destroy_popup},
     theme,
     widget::{self, divider, icon, segmented_button, segmented_control, text},
     Element,
 };
 
-use crate::dbus::{self, Device, Event};
+use crate::dbus::{self, Device, Event, UiAction};
 use crate::icons::Icons;
 
 const APP_ID: &str = "com.github.MythicHH.cosmic-ext-applet-budslink";
@@ -31,8 +34,8 @@ const PANEL_ICON_SIZE: f32 = 16.0;
 const CONTROL_HEIGHT: f32 = 32.0;
 /// Space between a tooltip bubble and the control it points at.
 const TOOLTIP_GAP: u16 = 8;
-/// Live slider updates are sent at most this often while dragging.
-const SLIDER_INTERVAL: Duration = Duration::from_millis(100);
+/// BudsLink's own slider sends its first value at once, then at most one per second.
+const SLIDER_THROTTLE: Duration = Duration::from_secs(1);
 /// libcosmic pins popups to this width.
 const POPUP_WIDTH: f32 = 360.0;
 
@@ -47,13 +50,17 @@ pub struct BudsLink {
     selectors: HashMap<String, Selector>,
     /// The slider currently being dragged.
     drag: Option<Drag>,
+    /// Channel to the D-Bus task; `None` while BudsLink is not connected.
+    actions: Option<UnboundedSender<UiAction>>,
 }
 
 struct Drag {
     path: String,
     boxn: u8,
     value: i32,
-    last_sent: Instant,
+    /// Last value sent to BudsLink, and when.
+    sent: Option<i32>,
+    last_sent: Option<Instant>,
 }
 
 #[derive(Debug, Clone)]
@@ -76,7 +83,6 @@ pub enum Message {
         value: i32,
     },
     SliderReleased,
-    Noop,
 }
 
 /// One option of a selector: 1-based position, text, optional BudsLink icon name.
@@ -125,6 +131,7 @@ impl cosmic::Application for BudsLink {
                 icons: Icons::new(),
                 selectors: HashMap::new(),
                 drag: None,
+                actions: None,
             },
             Task::none(),
         )
@@ -183,11 +190,13 @@ impl cosmic::Application for BudsLink {
                     }
                 }
             }
+            Message::Dbus(Event::Connected(tx)) => self.actions = Some(tx),
             Message::Dbus(Event::Devices(devices)) => self.refresh(devices),
-            Message::Dbus(Event::Offline) => self.refresh(Vec::new()),
-            Message::Action { path, name, value } => {
-                return send(path, vec![(name, value)]);
+            Message::Dbus(Event::Offline) => {
+                self.actions = None;
+                self.refresh(Vec::new());
             }
+            Message::Action { path, name, value } => self.send(&path, vec![(name, value)]),
             Message::Select { key, entity } => {
                 let Some(selector) = self.selectors.get_mut(&key) else {
                     return Task::none();
@@ -197,50 +206,49 @@ impl cosmic::Application for BudsLink {
                 };
                 // Instant feedback; the real state follows over D-Bus.
                 selector.model.activate(entity);
-                return send(choice.path, vec![(choice.action, choice.pos)]);
+                self.send(&choice.path, vec![(choice.action, choice.pos)]);
             }
             Message::SliderMoved { path, boxn, value } => {
-                let dragging = self
+                if !self
                     .drag
                     .as_ref()
-                    .is_some_and(|d| d.path == path && d.boxn == boxn);
-                let mut actions = Vec::new();
-                if dragging {
-                    // Send live values, but not on every mouse move.
-                    if let Some(d) = self.drag.as_mut() {
-                        d.value = value;
-                        if d.last_sent.elapsed() >= SLIDER_INTERVAL {
-                            d.last_sent = Instant::now();
-                            actions.push((format!("box{boxn}SliderValue"), value));
-                        }
-                    }
-                } else {
+                    .is_some_and(|d| d.path == path && d.boxn == boxn)
+                {
+                    self.send(&path, vec![(format!("box{boxn}SliderIsDragging"), 1)]);
                     self.drag = Some(Drag {
                         path: path.clone(),
                         boxn,
                         value,
-                        last_sent: Instant::now(),
+                        sent: None,
+                        last_sent: None,
                     });
-                    actions.push((format!("box{boxn}SliderIsDragging"), 1));
-                    actions.push((format!("box{boxn}SliderValue"), value));
                 }
-                if !actions.is_empty() {
-                    return send(path, actions);
+                let mut due = None;
+                if let Some(d) = self.drag.as_mut() {
+                    d.value = value;
+                    let ready = d.last_sent.map_or(true, |t| t.elapsed() >= SLIDER_THROTTLE);
+                    if ready && d.sent != Some(value) {
+                        d.sent = Some(value);
+                        d.last_sent = Some(Instant::now());
+                        due = Some(value);
+                    }
+                }
+                if let Some(value) = due {
+                    self.send(&path, vec![(format!("box{boxn}SliderValue"), value)]);
                 }
             }
             Message::SliderReleased => {
                 if let Some(d) = self.drag.take() {
-                    // End the drag first, then commit the final value.
-                    return send(
-                        d.path,
-                        vec![
-                            (format!("box{}SliderIsDragging", d.boxn), 0),
-                            (format!("box{}SliderValue", d.boxn), d.value),
-                        ],
-                    );
+                    // Same order as BudsLink's own slider: the final value, then "not dragging"
+                    // (some drivers reset the slider to the device's value at that point).
+                    let mut actions = Vec::new();
+                    if d.sent != Some(d.value) {
+                        actions.push((format!("box{}SliderValue", d.boxn), d.value));
+                    }
+                    actions.push((format!("box{}SliderIsDragging", d.boxn), 0));
+                    self.send(&d.path, actions);
                 }
             }
-            Message::Noop => {}
         }
         Task::none()
     }
@@ -281,14 +289,20 @@ impl cosmic::Application for BudsLink {
     }
 }
 
-fn send(path: String, actions: Vec<(String, i32)>) -> Task<Message> {
-    cosmic::task::future(async move {
-        dbus::send_actions(path, actions).await;
-        Message::Noop
-    })
-}
-
 impl BudsLink {
+    /// Queue `UiAction`s for a device; they are delivered in order over the D-Bus connection.
+    fn send(&self, path: &str, actions: Vec<(String, i32)>) {
+        if let Some(tx) = &self.actions {
+            for (name, value) in actions {
+                let _ = tx.unbounded_send(UiAction {
+                    path: path.to_owned(),
+                    name,
+                    value,
+                });
+            }
+        }
+    }
+
     /// Store new device data, load every icon it references, rebuild the selectors.
     fn refresh(&mut self, devices: Vec<Device>) {
         for d in &devices {
@@ -337,14 +351,9 @@ impl BudsLink {
 
     /// Options with a BudsLink icon show only the icon, the rest show their name.
     fn build_selector(&self, d: &Device, action: &str, items: Vec<Item>) -> Selector {
-        let reported = d.state_i64(action) as i32;
-        // 0 (or an unknown value) means the device hasn't reported a choice yet; show the
-        // first option as selected instead of leaving the control looking empty.
-        let active = if items.iter().any(|i| i.pos == reported) {
-            reported
-        } else {
-            items.first().map_or(0, |i| i.pos)
-        };
+        // 1-based position of the active option; 0 means BudsLink has not reported one yet
+        // (some drivers only report after the first change), so nothing is selected.
+        let active = d.state_i64(action) as i32;
 
         let mut builder = segmented_button::SingleSelectModel::builder();
         let mut labels = Vec::new();
@@ -477,7 +486,7 @@ impl BudsLink {
                         .symbolic(true)
                         .icon(),
                 };
-                let mut label = battery_label(d, i, configured.len());
+                let mut label = battery_label(d, i).to_owned();
                 if status == "charging" {
                     label.push_str(" · charging");
                 }
@@ -565,7 +574,7 @@ impl BudsLink {
         }
 
         // Info labels (e.g. ear detection)
-        for i in 1..=3 {
+        for i in 1..=d.cfg_i64("labelIndicatorEnabled").clamp(0, 3) {
             let label = d.state_str(&format!("labelIndicator{i}"));
             if !label.is_empty() {
                 col = col.push(padded_control(text::caption(label)));
@@ -708,24 +717,13 @@ fn battery_icon(level: i64, status: &str) -> String {
     }
 }
 
-/// BudsLink doesn't send labels, so infer from the icon name, then from position.
-/// Devices with a single battery (headphones, some earbuds) just get "Battery".
-fn battery_label(d: &Device, index: u8, configured: usize) -> String {
-    let icon = d
-        .cfg_str(&format!("battery{index}Icon"))
-        .unwrap_or_default()
-        .to_lowercase();
-    if icon.contains("left") {
-        "Left".into()
-    } else if icon.contains("right") {
-        "Right".into()
-    } else if icon.contains("case") {
-        "Case".into()
-    } else if configured == 1 {
-        "Battery".into()
-    } else if configured == 3 {
-        ["Left", "Right", "Case"][index as usize - 1].into()
-    } else {
-        format!("Battery {index}")
+/// BudsLink numbers earbud batteries 1 = left, 2 = right, 3 = case in every driver; a device
+/// with a single battery (headphones) only has battery 1.
+fn battery_label(d: &Device, index: u8) -> &'static str {
+    match index {
+        1 if d.cfg_str("battery2Icon").is_none() => "Battery",
+        1 => "Left",
+        2 => "Right",
+        _ => "Case",
     }
 }

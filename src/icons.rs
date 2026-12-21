@@ -1,8 +1,14 @@
 // SPDX-License-Identifier: Apache-2.0
 
-//! Loads BudsLink's own SVG icons (the `bbm-*-symbolic.svg` set) so the applet shows exactly
-//! what the BudsLink app shows. Config values are bare names, so each one is tried as-is and
-//! with the `bbm-…-symbolic` decoration. The Flatpak and native installs are searched.
+//! Loads BudsLink's own SVG icons so the applet shows exactly what BudsLink shows.
+//!
+//! BudsLink installs its icons as `icons/hicolor/scalable/actions/bbm-*-symbolic.svg` under its
+//! data directory. Config values come in two forms (see `dataHandler.js`): bare names such as
+//! `earbuds-stem-left` (`commonIcon`, `battery*Icon`), which map to `bbm-<name>-symbolic.svg`,
+//! and full icon names such as `bbm-anc-on-symbolic` (`toggle*Button*Icon`).
+//!
+//! Flatpak does not export these icons to the host, so the BudsLink Flatpak's own files are
+//! searched as well as the regular XDG data directories (native installs).
 
 use std::{
     collections::HashMap,
@@ -13,6 +19,7 @@ use std::{
 use cosmic::widget::icon;
 
 const APP_ID: &str = "io.github.maniacx.BudsLink";
+const ACTIONS: &str = "icons/hicolor/scalable/actions";
 
 pub struct Icons {
     dirs: Vec<PathBuf>,
@@ -22,7 +29,7 @@ pub struct Icons {
 impl Icons {
     pub fn new() -> Self {
         Self {
-            dirs: find_icon_dirs(),
+            dirs: icon_dirs(),
             cache: HashMap::new(),
         }
     }
@@ -40,64 +47,40 @@ impl Icons {
     }
 
     fn resolve(&self, name: &str) -> Option<icon::Handle> {
-        let base = name.trim_end_matches(".svg");
-        let candidates = [
-            base.to_owned(),
-            format!("bbm-{base}-symbolic"),
-            format!("bbm-{base}"),
-            format!("{base}-symbolic"),
-        ];
-        for dir in &self.dirs {
-            for candidate in &candidates {
-                if let Ok(bytes) = fs::read(dir.join(format!("{candidate}.svg"))) {
-                    let mut handle = icon::from_svg_bytes(bytes);
-                    handle.symbolic = true; // follow the theme's foreground colour
-                    return Some(handle);
-                }
-            }
-        }
-        None
+        let file = if name.starts_with("bbm-") {
+            format!("{name}.svg")
+        } else {
+            format!("bbm-{name}-symbolic.svg")
+        };
+        let bytes = self.dirs.iter().find_map(|dir| fs::read(dir.join(&file)).ok())?;
+        let mut handle = icon::from_svg_bytes(bytes);
+        handle.symbolic = true; // follow the theme's foreground colour
+        Some(handle)
     }
 }
 
-/// Every `hicolor/scalable/actions` directory inside a BudsLink install.
-fn find_icon_dirs() -> Vec<PathBuf> {
+fn icon_dirs() -> Vec<PathBuf> {
     let data_home = std::env::var_os("XDG_DATA_HOME")
         .map(PathBuf::from)
         .or_else(|| std::env::var_os("HOME").map(|h| Path::new(&h).join(".local/share")));
+    let data_dirs = std::env::var_os("XDG_DATA_DIRS")
+        .unwrap_or_else(|| "/usr/local/share:/usr/share".into());
 
-    let flatpak = |root: PathBuf| root.join("app").join(APP_ID).join("current/active/files");
-    let mut roots = vec![
-        flatpak(PathBuf::from("/var/lib/flatpak")),
-        PathBuf::from("/usr/share").join(APP_ID),
-        PathBuf::from("/usr/local/share").join(APP_ID),
-    ];
-    if let Some(data) = data_home {
-        roots.push(flatpak(data.join("flatpak")));
-    }
-
-    let mut dirs = Vec::new();
-    for root in roots {
-        walk(&root, 9, &mut dirs);
-    }
-    dirs
-}
-
-fn walk(dir: &Path, depth: u8, out: &mut Vec<PathBuf>) {
-    if depth == 0 {
-        return;
-    }
-    let Ok(entries) = fs::read_dir(dir) else {
-        return;
+    let flatpak = |root: PathBuf| {
+        root.join("app")
+            .join(APP_ID)
+            .join("current/active/files/share")
     };
-    for path in entries.flatten().map(|e| e.path()).filter(|p| p.is_dir()) {
-        if path.ends_with("hicolor/scalable/actions") {
-            out.push(path);
-        } else if !matches!(
-            path.file_name().and_then(|n| n.to_str()),
-            Some("lib" | "lib64" | "bin" | "locale")
-        ) {
-            walk(&path, depth - 1, out);
-        }
+    let mut share = vec![flatpak(PathBuf::from("/var/lib/flatpak"))];
+    if let Some(home) = data_home {
+        share.push(flatpak(home.join("flatpak")));
+        share.push(home);
     }
+    share.extend(std::env::split_paths(&data_dirs));
+
+    share
+        .into_iter()
+        .map(|dir| dir.join(ACTIONS))
+        .filter(|dir| dir.is_dir())
+        .collect()
 }
