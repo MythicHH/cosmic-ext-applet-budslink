@@ -39,8 +39,6 @@ under a prefix. `just dist` builds a smaller, fully optimised binary into `targe
 
 ## Known Issues/Future fixes
 
-The adaptive transparency mode slider is not segmented properly, this will probably be changed in future.
-
 This applet has only been tested on headphones that I own (AirPods Pro 2) so it may be jank on other headphones. Please make an issue in the issues tab with whatever headphones you have and a screenshot of the unintended behaviour.
 
 Please also make an issue if your headphones do work properly so I can create a list of supported devices for others to check.
