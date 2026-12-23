@@ -29,7 +29,7 @@ const PANEL_ICON: &str = "audio-headphones-symbolic";
 // Sizes
 const HEADER_ICON: u16 = 24;
 const BATTERY_ICON: u16 = 28;
-const PANEL_ICON_SIZE: f32 = 16.0;
+const PANEL_ICON_SIZE: f32 = 18.0;
 /// Height of the segmented controls, and of the tooltip overlay laid over them.
 const CONTROL_HEIGHT: f32 = 32.0;
 /// Space between a tooltip bubble and the control it points at.
@@ -104,6 +104,11 @@ pub enum Message {
         value: i32,
     },
     SliderReleased,
+    SliderSet {
+        path: String,
+        boxn: u8,
+        value: i32,
+    },
 }
 
 /// One option of a selector: 1-based position, text, optional BudsLink icon name.
@@ -288,6 +293,26 @@ impl cosmic::Application for BudsLink {
                     );
                 }
             }
+            Message::SliderSet { path, boxn, value } => {
+                // Same commit as a slider release: tell BudsLink the new level, then keep
+                // showing it until the device reports back (the state value lags the earbuds).
+                self.send(&path, vec![(format!("box{boxn}SliderValue"), value)]);
+                let anchor = self
+                    .devices
+                    .iter()
+                    .find(|dev| dev.path == path)
+                    .map_or(0, |dev| {
+                        dev.state_i64(&format!("box{boxn}SliderValue")) as i32
+                    });
+                self.pending.insert(
+                    (path, boxn),
+                    Pending {
+                        value,
+                        anchor,
+                        since: Instant::now(),
+                    },
+                );
+            }
         }
         Task::none()
     }
@@ -443,7 +468,10 @@ impl BudsLink {
 
     fn popup_view(&self) -> Element<'_, Message> {
         let Spacing {
-            space_xxs, space_s, ..
+            space_xxs,
+            space_s,
+            space_m,
+            ..
         } = theme::active().cosmic().spacing;
 
         let mut content: Col<'_> = widget::Column::new()
@@ -466,7 +494,7 @@ impl BudsLink {
             if i > 0 {
                 content = content.push(padded_control(divider::horizontal::default()));
             }
-            content = self.device_view(content, device, space_xxs, space_s);
+            content = self.device_view(content, device, space_xxs, space_s, space_m);
         }
 
         self.core.applet.popup_container(content).into()
@@ -478,6 +506,7 @@ impl BudsLink {
         d: &'a Device,
         space_xxs: u16,
         space_s: u16,
+        space_m: u16,
     ) -> Col<'a> {
         // Batteries: configured parts, and the subset worth showing right now.
         let configured: Vec<u8> = (1..=3)
@@ -550,49 +579,36 @@ impl BudsLink {
             col = col.push(padded_control(row));
         }
 
-        // Toggle groups (noise control, conversation awareness, …)
-        for n in 1..=2u8 {
-            let title = d.cfg_str(&format!("toggle{n}Title"));
-            if let Some(block) =
-                self.selector_view(d, &format!("toggle{n}State"), title, space_xxs)
-            {
-                col = col.push(padded_control(block));
-            }
+        // Noise control toggle group.
+        let title = d.cfg_str("toggle1Title");
+        if let Some(block) = self.selector_view(d, "toggle1State", title, space_xxs) {
+            col = col.push(padded_control(block));
         }
 
-        // Options box (slider / check buttons / radio buttons)
+        // The options box's slider is the ambient mode control; it belongs to the noise
+        // control section, so it sits directly under that toggle group.
         let boxn = d.state_i64("optionsBoxVisible").clamp(0, 4) as u8;
+        if let Some(block) = self.slider_view(d, boxn, space_xxs) {
+            // Same horizontal inset as the segmented controls (which are wrapped in
+            // padded_control), but without its vertical padding, so the slider keeps
+            // the sections above and below it close together.
+            col = col.push(
+                widget::container(block)
+                    .padding([0, space_m])
+                    .width(Length::Fill),
+            );
+        }
+
+        // Conversation awareness toggle group.
+        let title = d.cfg_str("toggle2Title");
+        if let Some(block) = self.selector_view(d, "toggle2State", title, space_xxs) {
+            col = col.push(padded_control(block));
+        }
+
+        // Options box (check buttons / radio buttons); the slider moved up to noise control.
         if boxn > 0 {
             for kind in d.cfg_list(&format!("optionsBox{boxn}")) {
                 match kind.as_str() {
-                    "slider" => {
-                        let stored = d.state_i64(&format!("box{boxn}SliderValue")) as i32;
-                        let value = match &self.drag {
-                            Some(drag) if drag.path == d.path && drag.boxn == boxn => drag.value,
-                            // Not dragging: keep a just-committed value on screen until
-                            // the device reports back (see `pending`).
-                            None => self
-                                .pending
-                                .get(&(d.path.clone(), boxn))
-                                .map_or(stored, |p| p.value),
-                            Some(_) => stored,
-                        };
-                        let path = d.path.clone();
-                        let mut block = widget::Column::new().spacing(space_xxs);
-                        if let Some(title) = d.cfg_str(&format!("box{boxn}SliderTitle")) {
-                            block = block.push(text::caption(title));
-                        }
-                        block = block.push(
-                            widget::slider(0..=100, value, move |v| Message::SliderMoved {
-                                path: path.clone(),
-                                boxn,
-                                value: v,
-                            })
-                            .on_release(Message::SliderReleased)
-                            .width(Length::Fill),
-                        );
-                        col = col.push(padded_control(block));
-                    }
                     "check-button" => {
                         for (idx, title) in d
                             .cfg_list(&format!("box{boxn}CheckButton"))
@@ -727,6 +743,88 @@ impl BudsLink {
         }
         Some(block.push(control))
     }
+
+    /// The options box's slider is the ambient mode control. Its buttons step the level
+    /// between the 0, 50 and 100 stops: left for less ambient noise, right for more.
+    fn slider_view<'a>(&'a self, d: &'a Device, boxn: u8, space_xxs: u16) -> Option<Col<'a>> {
+        if boxn == 0
+            || !d
+                .cfg_list(&format!("optionsBox{boxn}"))
+                .iter()
+                .any(|k| k == "slider")
+        {
+            return None;
+        }
+
+        let stored = d.state_i64(&format!("box{boxn}SliderValue")) as i32;
+        let value = match &self.drag {
+            Some(drag) if drag.path == d.path && drag.boxn == boxn => drag.value,
+            // Not dragging: keep a just-committed value on screen until
+            // the device reports back (see `pending`).
+            None => self
+                .pending
+                .get(&(d.path.clone(), boxn))
+                .map_or(stored, |p| p.value),
+            Some(_) => stored,
+        };
+
+        let path = d.path.clone();
+        let mut block = widget::Column::new().spacing(space_xxs);
+        // Header row: the slider's title with the current level to its right, the same
+        // layout the other controls use for their captions.
+        let mut head = widget::Row::new()
+            .width(Length::Fill)
+            .align_y(Alignment::Center);
+        let title = d.cfg_str(&format!("box{boxn}SliderTitle"));
+        head = head.push(text::caption(title.unwrap_or_default()).width(Length::Fill));
+        let level = if value < 50 {
+            "Less noise"
+        } else if value == 50 {
+            ""
+        } else {
+            "More noise"
+        };
+        head = head.push(text::caption(level));
+        block = block.push(head);
+
+        let mut row = widget::Row::new()
+            .width(Length::Fill)
+            .align_y(Alignment::Center);
+        // Small icon buttons with hover tooltips (the icon-button builder shows its
+        // tooltip on hover only).
+        let minus = widget::button::icon(icon::from_name("list-remove-symbolic").symbolic(true))
+            .icon_size(12)
+            .tooltip("Less noise")
+            .on_press(Message::SliderSet {
+                path: path.clone(),
+                boxn,
+                value: slider_step(value, false),
+            });
+        row = row.push(minus);
+        // The drag callback takes its own copy of the path; the two step buttons borrow
+        // the original.
+        let slider_path = path.clone();
+        row = row.push(
+            widget::slider(0..=100, value, move |v| Message::SliderMoved {
+                path: slider_path.clone(),
+                boxn,
+                value: v,
+            })
+            .on_release(Message::SliderReleased)
+            .width(Length::Fill),
+        );
+        let plus = widget::button::icon(icon::from_name("list-add-symbolic").symbolic(true))
+            .icon_size(12)
+            .tooltip("More noise")
+            .on_press(Message::SliderSet {
+                path: path.clone(),
+                boxn,
+                value: slider_step(value, true),
+            });
+        row = row.push(plus);
+        block = block.push(row);
+        Some(block)
+    }
 }
 
 fn toggle_items(d: &Device, n: u8) -> Vec<Item> {
@@ -782,5 +880,21 @@ fn battery_label(d: &Device, index: u8) -> &'static str {
         1 => "Left",
         2 => "Right",
         _ => "Case",
+    }
+}
+
+/// The ambient slider's buttons snap the level to the 0, 50 and 100 stops. `more` steps
+/// toward 100 (more ambient noise); otherwise toward 0 (less). Neither passes the ends.
+fn slider_step(value: i32, more: bool) -> i32 {
+    if more {
+        if value < 50 {
+            50
+        } else {
+            100
+        }
+    } else if value > 50 {
+        50
+    } else {
+        0
     }
 }
